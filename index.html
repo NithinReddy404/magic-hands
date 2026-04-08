@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Magic Hands ✨</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Courier New', monospace; }
+
+    /* ── Camera feed ── */
+    #video {
+      position: fixed; top: 0; left: 0;
+      width: 100%; height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+
+    /* ── FX Canvas ── */
+    #canvas {
+      position: fixed; top: 0; left: 0;
+      width: 100%; height: 100%;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    /* ── HUD ── */
+    #hud {
+      position: fixed; top: 20px; right: 20px;
+      z-index: 20;
+    }
+    .panel {
+      background: rgba(0,0,0,0.72);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 14px;
+      padding: 16px 20px;
+      backdrop-filter: blur(16px);
+      min-width: 210px;
+    }
+    .panel-title {
+      font-size: 9px; letter-spacing: 3px;
+      text-transform: uppercase; color: #555;
+      margin-bottom: 12px;
+    }
+    .g-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 6px 8px; border-radius: 8px;
+      font-size: 12px; letter-spacing: 1px;
+      opacity: 0.35;
+      transition: opacity .2s, background .2s, transform .2s;
+    }
+    .g-item.active {
+      opacity: 1; transform: translateX(4px);
+      background: rgba(255,255,255,0.06);
+    }
+    .g-icon { font-size: 18px; }
+    .g-name { font-weight: bold; }
+    .g-item[data-g="1"] .g-name { color: #d946ef; }  /* magenta  – slice  */
+    .g-item[data-g="2"] .g-name { color: #22d3ee; }  /* cyan     – bullets */
+    .g-item[data-g="3"] .g-name { color: #fb923c; }  /* orange   – fire   */
+    .g-item[data-g="4"] .g-name { color: #60a5fa; }  /* blue     – water  */
+
+    /* Active gesture banner */
+    #banner {
+      position: fixed; bottom: 30px; left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      font-size: 11px; letter-spacing: 4px; text-transform: uppercase;
+      color: #fff; padding: 8px 22px; border-radius: 30px;
+      background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(255,255,255,0.12);
+      backdrop-filter: blur(10px);
+      opacity: 0; transition: opacity .25s;
+      pointer-events: none;
+    }
+    #banner.show { opacity: 1; }
+
+    /* ── Loading screen ── */
+    #loading {
+      position: fixed; inset: 0; z-index: 100;
+      background: #000;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      transition: opacity .6s;
+    }
+    #loading h1 {
+      font-size: clamp(2rem,6vw,3.5rem);
+      background: linear-gradient(90deg, #d946ef, #818cf8, #22d3ee);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      background-clip: text; margin-bottom: 10px;
+    }
+    #loading p { color: #555; font-size: .8rem; letter-spacing: 3px; margin-bottom: 32px; }
+    .bar { width: 200px; height: 2px; background: rgba(255,255,255,.08); border-radius: 1px; overflow: hidden; }
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #d946ef, #22d3ee);
+      width: 0%; border-radius: 1px;
+      animation: barLoad 3s cubic-bezier(.4,0,.2,1) forwards;
+    }
+    @keyframes barLoad { to { width: 100%; } }
+
+    .tips {
+      margin-top: 36px;
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: 10px; max-width: 340px;
+    }
+    .tip {
+      background: rgba(255,255,255,.04);
+      border: 1px solid rgba(255,255,255,.06);
+      border-radius: 10px; padding: 10px 14px;
+      font-size: 11px; color: #666;
+      display: flex; gap: 8px; align-items: center;
+    }
+    .tip-icon { font-size: 16px; }
+  </style>
+</head>
+<body>
+
+<!-- Loading -->
+<div id="loading">
+  <h1>✨ Magic Hands</h1>
+  <p>INITIALIZING HAND TRACKING</p>
+  <div class="bar"><div class="bar-fill"></div></div>
+  <div class="tips">
+    <div class="tip"><span class="tip-icon">☝️</span>1 finger — Slice & Portal</div>
+    <div class="tip"><span class="tip-icon">✌️</span>2 fingers — Energy Shots</div>
+    <div class="tip"><span class="tip-icon">🤟</span>3 fingers — Fire</div>
+    <div class="tip"><span class="tip-icon">🖖</span>4 fingers — Water Flow</div>
+  </div>
+</div>
+
+<video id="video" playsinline muted autoplay></video>
+<canvas id="canvas"></canvas>
+
+<div id="hud">
+  <div class="panel">
+    <div class="panel-title">Hand Gestures</div>
+    <div class="g-item" data-g="1"><span class="g-icon">☝️</span><span class="g-name">SLICE & PORTAL</span></div>
+    <div class="g-item" data-g="2"><span class="g-icon">✌️</span><span class="g-name">ENERGY SHOTS</span></div>
+    <div class="g-item" data-g="3"><span class="g-icon">🤟</span><span class="g-name">FIRE STORM</span></div>
+    <div class="g-item" data-g="4"><span class="g-icon">🖖</span><span class="g-name">WATER FLOW</span></div>
+  </div>
+</div>
+
+<div id="banner"></div>
+
+<script>
+/* ═══════════════════════════════════════
+   SETUP
+═══════════════════════════════════════ */
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
+const loading = document.getElementById('loading');
+const banner  = document.getElementById('banner');
+
+let W = 0, H = 0;
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Utils ──
+const rand   = (a, b) => Math.random() * (b - a) + a;
+const randI  = (a, b) => Math.floor(rand(a, b));
+const lerp   = (a, b, t) => a + (b - a) * t;
+const clamp  = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/* ═══════════════════════════════════════
+   STATE
+═══════════════════════════════════════ */
+let gesture = 0;         // 0=none 1=slice 2=bullets 3=fire 4=water
+let activeTips = [];     // [{x,y}] current fingertip positions
+
+/* ═══════════════════════════════════════
+   FIRE PARTICLES
+═══════════════════════════════════════ */
+const fireParts = [];
+
+class FirePart {
+  constructor(x, y) {
+    this.x  = x + rand(-12, 12);
+    this.y  = y + rand(-6,  6);
+    this.vx = rand(-1.8, 1.8);
+    this.vy = rand(-6,  -2.5);
+    this.life   = 1;
+    this.decay  = rand(.018, .034);
+    this.radius = rand(7, 20);
+    this.hue    = rand(0, 45);    // red → orange
+  }
+  update() {
+    this.x  += this.vx + rand(-.4, .4);
+    this.vy += rand(-.08, .04);   // flicker up
+    this.y  += this.vy;
+    this.life   -= this.decay;
+    this.radius *= .972;
+  }
+  draw() {
+    const a = Math.max(0, this.life);
+    const r = this.radius;
+    const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, r);
+    g.addColorStop(0,    `hsla(55,100%,95%,${a})`);
+    g.addColorStop(.25,  `hsla(${this.hue+30},100%,70%,${a})`);
+    g.addColorStop(.65,  `hsla(${this.hue},100%,50%,${a*.75})`);
+    g.addColorStop(1,    `hsla(${this.hue},100%,30%,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, r, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+// Smoke/ember
+class Ember {
+  constructor(x, y) {
+    this.x  = x + rand(-20, 20);
+    this.y  = y;
+    this.vx = rand(-1, 1);
+    this.vy = rand(-3, -1);
+    this.life  = rand(.6, 1);
+    this.decay = rand(.01, .02);
+    this.r     = rand(1.5, 3.5);
+  }
+  update() { this.x += this.vx; this.y += this.vy; this.life -= this.decay; }
+  draw() {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.life * .9);
+    ctx.fillStyle = `hsl(35,100%,${lerp(50,90,1-this.life)}%)`;
+    ctx.shadowColor = '#fb923c';
+    ctx.shadowBlur  = 6;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+const embers = [];
+
+/* ═══════════════════════════════════════
+   WATER PARTICLES
+═══════════════════════════════════════ */
+const waterParts = [];
+const splashes   = [];
+
+class WaterPart {
+  constructor(x, y) {
+    this.x   = x + rand(-8, 8);
+    this.y   = y;
+    this.vx  = rand(-1.5, 1.5);
+    this.vy  = rand(.5, 2.5);
+    this.life  = rand(.8, 1);
+    this.decay = rand(.006, .014);
+    this.r     = rand(4, 11);
+    this.light = rand(65, 92);
+  }
+  update() {
+    this.vy += .2;         // gravity
+    this.vx *= .98;
+    this.x  += this.vx;
+    this.y  += this.vy;
+    this.life -= this.decay;
+    // Splash at bottom
+    if (this.y > H - 10 && this.life > 0) {
+      splashes.push(new Splash(this.x, H - 10));
+      this.life = 0;
+    }
+  }
+  draw() {
+    const a = Math.max(0, this.life);
+    const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.r);
+    g.addColorStop(0,   `hsla(195,100%,${this.light}%,${a})`);
+    g.addColorStop(.5,  `hsla(210,100%,55%,${a*.7})`);
+    g.addColorStop(1,   `hsla(220,100%,40%,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+class Splash {
+  constructor(x, y) {
+    this.x    = x; this.y = y;
+    this.life = 1;
+    this.r    = rand(4, 14);
+  }
+  update() { this.r += 2; this.life -= .06; }
+  draw() {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.life * .5);
+    ctx.strokeStyle = `hsla(200,100%,75%,1)`;
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(this.x, this.y, this.r, this.r * .35, 0, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/* ═══════════════════════════════════════
+   ENERGY BULLETS
+═══════════════════════════════════════ */
+const bullets = [];
+let   bulletCD = 0;
+
+class Bullet {
+  constructor(x, y) {
+    const cx = W/2, cy = H/2;
+    const ang = Math.atan2(y - cy, x - cx);
+    const spd = rand(11, 16);
+    this.x = x; this.y = y;
+    this.vx = Math.cos(ang) * spd;
+    this.vy = Math.sin(ang) * spd;
+    this.life  = 1;
+    this.trail = [];
+    this.r     = rand(6, 9);
+    this.hue   = randI(170, 300);   // cyan → magenta
+  }
+  update() {
+    this.trail.push({x: this.x, y: this.y});
+    if (this.trail.length > 20) this.trail.shift();
+    this.x    += this.vx;
+    this.y    += this.vy;
+    this.life -= .007;
+    if (this.x < -60 || this.x > W+60 || this.y < -60 || this.y > H+60) this.life = 0;
+  }
+  draw() {
+    // Trail
+    for (let i = 0; i < this.trail.length; i++) {
+      const t = i / this.trail.length;
+      ctx.save();
+      ctx.globalAlpha = t * .55 * this.life;
+      ctx.fillStyle   = `hsl(${this.hue},100%,70%)`;
+      ctx.shadowColor = `hsl(${this.hue},100%,70%)`;
+      ctx.shadowBlur  = 8;
+      ctx.beginPath();
+      ctx.arc(this.trail[i].x, this.trail[i].y, this.r * t, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // Core orb
+    const g2 = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.r*3.5);
+    g2.addColorStop(0,    `rgba(255,255,255,${this.life})`);
+    g2.addColorStop(.3,   `hsla(${this.hue},100%,75%,${this.life})`);
+    g2.addColorStop(1,    `hsla(${this.hue},100%,50%,0)`);
+    ctx.fillStyle = g2;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r * 3.5, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+/* ═══════════════════════════════════════
+   SLICE PATH + PORTAL
+═══════════════════════════════════════ */
+let   slicePath   = [];    // [{x,y,t}]
+const portals     = [];
+let   lastPortal  = 0;
+
+class Portal {
+  constructor(x, y, pathAngle) {
+    this.x     = x;
+    this.y     = y;
+    this.angle = pathAngle;
+    this.r     = 0;
+    this.rMax  = rand(90, 160);
+    this.life  = 1;
+    this.phase = 'open';   // open → hold → close
+    this.born  = Date.now();
+    this.hold  = 3800;     // ms to stay open
+    this.rot   = 0;
+    this.hue   = randI(240, 310);
+    this.stars = Array.from({length: 50}, () => ({
+      a: rand(0, Math.PI*2),
+      d: rand(.05, .98),
+      r: rand(.8, 3),
+      s: rand(.005, .022),
+      h: randI(180, 320),
+      twinkle: rand(0, Math.PI*2),
+    }));
+    // Rip fragments
+    this.shards = Array.from({length: 8}, () => ({
+      x: x, y: y,
+      vx: rand(-4, 4),
+      vy: rand(-4, 4),
+      life: 1, rot: rand(0, Math.PI),
+      w: rand(20,60), h: rand(2,5),
+    }));
+  }
+  update() {
+    this.rot += .012;
+    const age = Date.now() - this.born;
+    if (this.phase === 'open')  this.r  = lerp(this.r, this.rMax, .1);
+    if (this.phase === 'open' && age > this.hold) this.phase = 'close';
+    if (this.phase === 'close') { this.r *= .92; this.life -= .018; }
+    for (const s of this.stars) { s.a += s.s; s.twinkle += .08; }
+    for (const sh of this.shards) { sh.x += sh.vx; sh.y += sh.vy; sh.life -= .02; sh.vy += .1; }
+  }
+  draw() {
+    const r = this.r;
+    if (r < 1) return;
+    const ry = r * .58;   // oval ratio
+
+    /* ── Shards (tear effect) ── */
+    for (const sh of this.shards) {
+      if (sh.life <= 0) continue;
+      ctx.save();
+      ctx.globalAlpha = sh.life * .8;
+      ctx.translate(sh.x, sh.y);
+      ctx.rotate(sh.rot + this.rot);
+      ctx.fillStyle = `hsl(${this.hue+40},100%,85%)`;
+      ctx.shadowColor = `hsl(${this.hue},100%,70%)`;
+      ctx.shadowBlur  = 12;
+      ctx.fillRect(-sh.w/2, -sh.h/2, sh.w, sh.h);
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    /* ── Clip to oval ── */
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r, ry, this.angle, 0, Math.PI*2);
+    ctx.clip();
+
+    // Deep space fill
+    const bg = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    bg.addColorStop(0,   `hsla(${this.hue},60%,8%,${this.life})`);
+    bg.addColorStop(.6,  `hsla(${this.hue-20},70%,5%,${this.life})`);
+    bg.addColorStop(1,   `hsla(${this.hue-50},80%,3%,${this.life})`);
+    ctx.fillStyle = bg;
+    ctx.fillRect(-r, -ry, r*2, ry*2);
+
+    // Stars
+    for (const s of this.stars) {
+      const sx = Math.cos(s.a + this.rot*.5) * s.d * r * .88;
+      const sy = Math.sin(s.a + this.rot*.5) * s.d * ry * .88;
+      const tw = .5 + Math.sin(s.twinkle) * .5;
+      ctx.save();
+      ctx.globalAlpha = tw * this.life;
+      ctx.fillStyle   = `hsl(${s.h},100%,90%)`;
+      ctx.shadowColor = `hsl(${s.h},100%,80%)`;
+      ctx.shadowBlur  = 4;
+      ctx.beginPath();
+      ctx.arc(sx, sy, s.r, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Swirling nebula layers (screen blend)
+    ctx.globalCompositeOperation = 'screen';
+    for (let i = 0; i < 4; i++) {
+      const ox = Math.cos(this.rot * (i*.7+1)) * r*.32;
+      const oy = Math.sin(this.rot * (i*.7+1)) * ry*.32;
+      const ng = ctx.createRadialGradient(ox, oy, 0, 0, 0, r*.9);
+      const h  = this.hue + i * 38;
+      ng.addColorStop(0, `hsla(${h},100%,55%,${.22*this.life})`);
+      ng.addColorStop(1, `hsla(${h+20},100%,30%,0)`);
+      ctx.fillStyle = ng;
+      ctx.fillRect(-r, -ry, r*2, ry*2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    ctx.restore(); // end clip
+
+    /* ── Rim glow ── */
+    ctx.save();
+    ctx.shadowBlur  = 40;
+    ctx.shadowColor = `hsl(${this.hue},100%,65%)`;
+    ctx.strokeStyle = `hsla(${this.hue},100%,72%,${this.life})`;
+    ctx.lineWidth   = 3;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r, ry, this.angle, 0, Math.PI*2);
+    ctx.stroke();
+
+    // Inner bright rim
+    ctx.shadowBlur  = 80;
+    ctx.strokeStyle = `hsla(${this.hue+50},100%,95%,${this.life*.45})`;
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r*.93, ry*.93, this.angle, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore(); // translate
+  }
+}
+
+/* ═══════════════════════════════════════
+   SLICE TRAIL DRAWING
+═══════════════════════════════════════ */
+function drawSlice(tipX, tipY) {
+  const now = Date.now();
+  slicePath.push({x: tipX, y: tipY, t: now});
+  if (slicePath.length > 180) slicePath.shift();
+  slicePath = slicePath.filter(p => now - p.t < 1800);
+
+  // Spawn portal when trail is long enough
+  if (slicePath.length > 28 && now - lastPortal > 1600) {
+    const mid  = slicePath[Math.floor(slicePath.length/2)];
+    const dx   = slicePath[slicePath.length-1].x - slicePath[0].x;
+    const dy   = slicePath[slicePath.length-1].y - slicePath[0].y;
+    portals.push(new Portal(mid.x, mid.y, Math.atan2(dy, dx)));
+    lastPortal = now;
+  }
+
+  if (slicePath.length < 2) return;
+
+  // Outer glow
+  ctx.save();
+  ctx.lineCap    = 'round';
+  ctx.lineJoin   = 'round';
+  ctx.shadowBlur = 24;
+  ctx.shadowColor = '#d946ef';
+  ctx.strokeStyle = '#e879f9';
+  ctx.lineWidth   = 4;
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.moveTo(slicePath[0].x, slicePath[0].y);
+  for (let i = 1; i < slicePath.length; i++) {
+    const age = (now - slicePath[i].t) / 1800;
+    ctx.globalAlpha = clamp(1 - age, 0, 1);
+    ctx.lineTo(slicePath[i].x, slicePath[i].y);
+  }
+  ctx.stroke();
+
+  // White core
+  ctx.shadowBlur  = 0;
+  ctx.strokeStyle = 'rgba(255,255,255,.9)';
+  ctx.lineWidth   = 1.5;
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.moveTo(slicePath[0].x, slicePath[0].y);
+  for (const p of slicePath) ctx.lineTo(p.x, p.y);
+  ctx.stroke();
+
+  // Sparkle particles along cut
+  if (Math.random() < .4) {
+    const sp = slicePath[randI(0, slicePath.length)];
+    ctx.globalAlpha = rand(.4, .9);
+    ctx.fillStyle   = '#f0abfc';
+    ctx.shadowColor = '#d946ef';
+    ctx.shadowBlur  = 10;
+    ctx.beginPath();
+    ctx.arc(sp.x + rand(-2,2), sp.y + rand(-2,2), rand(.5, 2.5), 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* ═══════════════════════════════════════
+   FINGERTIP GLOW (per gesture)
+═══════════════════════════════════════ */
+const GLOW_COLORS = { 1:'#d946ef', 2:'#22d3ee', 3:'#fb923c', 4:'#60a5fa' };
+
+function drawTipGlow(tips, gesture) {
+  const color = GLOW_COLORS[gesture];
+  if (!color) return;
+  for (const tip of tips) {
+    const g2 = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 28);
+    g2.addColorStop(0,  `${color}cc`);
+    g2.addColorStop(.5, `${color}55`);
+    g2.addColorStop(1,  `${color}00`);
+    ctx.fillStyle = g2;
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 28, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+/* ═══════════════════════════════════════
+   GESTURE DETECTION
+═══════════════════════════════════════ */
+function fingerCount(lm) {
+  // Index=8/6, Middle=12/10, Ring=16/14, Pinky=20/18
+  const TIPS = [8, 12, 16, 20];
+  const PIPS = [6, 10, 14, 18];
+  let n = 0;
+  for (let i = 0; i < 4; i++) {
+    if (lm[TIPS[i]].y < lm[PIPS[i]].y) n++;
+  }
+  return n;
+}
+
+function getTips(lm, count) {
+  const IDX = [8, 12, 16, 20];
+  return IDX.slice(0, count).map(i => ({
+    x: (1 - lm[i].x) * W,   // mirror x
+    y: lm[i].y * H,
+  }));
+}
+
+/* ═══════════════════════════════════════
+   BANNER TEXT
+═══════════════════════════════════════ */
+const LABELS = { 1:'✦ SLICE & PORTAL ✦', 2:'⚡ ENERGY SHOTS ⚡', 3:'🔥 FIRE STORM 🔥', 4:'💧 WATER FLOW 💧' };
+const BANNERCOLORS = { 1:'#d946ef', 2:'#22d3ee', 3:'#fb923c', 4:'#60a5fa' };
+let lastGesture = 0, bannerTimer = null;
+
+function updateHUD(g) {
+  document.querySelectorAll('.g-item').forEach(el =>
+    el.classList.toggle('active', +el.dataset.g === g)
+  );
+  if (g !== lastGesture) {
+    clearTimeout(bannerTimer);
+    if (g > 0) {
+      banner.textContent  = LABELS[g] || '';
+      banner.style.borderColor = BANNERCOLORS[g] || 'rgba(255,255,255,.12)';
+      banner.style.color       = BANNERCOLORS[g] || '#fff';
+      banner.classList.add('show');
+    }
+    bannerTimer = setTimeout(() => banner.classList.remove('show'), 2000);
+    lastGesture = g;
+  }
+}
+
+/* ═══════════════════════════════════════
+   MEDIAPIPE HANDS
+═══════════════════════════════════════ */
+const hands = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: .72,
+  minTrackingConfidence : .55,
+});
+
+let firstResult = false;
+
+hands.onResults(results => {
+  if (!firstResult) {
+    firstResult = true;
+    loading.style.opacity = '0';
+    setTimeout(() => loading.style.display = 'none', 700);
+  }
+
+  gesture    = 0;
+  activeTips = [];
+
+  if (results.multiHandLandmarks?.length) {
+    const lm = results.multiHandLandmarks[0];
+    const n  = fingerCount(lm);
+    gesture    = clamp(n, 0, 4);
+    activeTips = getTips(lm, gesture);
+  }
+
+  updateHUD(gesture);
+});
+
+const camera = new Camera(video, {
+  onFrame: async () => { await hands.send({image: video}); },
+  width: 1280, height: 720,
+});
+camera.start();
+
+/* ═══════════════════════════════════════
+   MAIN LOOP
+═══════════════════════════════════════ */
+function loop() {
+  requestAnimationFrame(loop);
+  ctx.clearRect(0, 0, W, H);
+
+  /* ── 1 – Slice ── */
+  if (gesture === 1 && activeTips.length) {
+    drawSlice(activeTips[0].x, activeTips[0].y);
+  } else if (gesture !== 1) {
+    // Fade out old slice
+    slicePath = slicePath.filter(p => Date.now() - p.t < 1800);
+    if (slicePath.length > 1) {
+      const now = Date.now();
+      ctx.save();
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(slicePath[0].x, slicePath[0].y);
+      for (const p of slicePath) {
+        ctx.globalAlpha = clamp(1 - (now - p.t)/1800, 0, 1);
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /* ── Portals ── */
+  for (let i = portals.length-1; i >= 0; i--) {
+    portals[i].update(); portals[i].draw();
+    if (portals[i].life <= 0) portals.splice(i, 1);
+  }
+
+  /* ── 2 – Energy Bullets ── */
+  if (gesture === 2 && activeTips.length >= 2) {
+    bulletCD--;
+    if (bulletCD <= 0) {
+      bullets.push(new Bullet(activeTips[0].x, activeTips[0].y));
+      bullets.push(new Bullet(activeTips[1].x, activeTips[1].y));
+      bulletCD = 7;
+    }
+  }
+  for (let i = bullets.length-1; i >= 0; i--) {
+    bullets[i].update(); bullets[i].draw();
+    if (bullets[i].life <= 0) bullets.splice(i, 1);
+  }
+
+  /* ── 3 – Fire ── */
+  if (gesture === 3 && activeTips.length >= 3) {
+    for (let t = 0; t < 3; t++) {
+      for (let p = 0; p < 5; p++) fireParts.push(new FirePart(activeTips[t].x, activeTips[t].y));
+      if (Math.random() < .35) embers.push(new Ember(activeTips[t].x, activeTips[t].y));
+    }
+  }
+  for (let i = fireParts.length-1; i >= 0; i--) {
+    fireParts[i].update(); fireParts[i].draw();
+    if (fireParts[i].life <= 0) fireParts.splice(i, 1);
+  }
+  for (let i = embers.length-1; i >= 0; i--) {
+    embers[i].update(); embers[i].draw();
+    if (embers[i].life <= 0) embers.splice(i, 1);
+  }
+
+  /* ── 4 – Water ── */
+  if (gesture === 4 && activeTips.length >= 4) {
+    for (let t = 0; t < 4; t++) {
+      for (let p = 0; p < 4; p++) waterParts.push(new WaterPart(activeTips[t].x, activeTips[t].y));
+    }
+  }
+  for (let i = waterParts.length-1; i >= 0; i--) {
+    waterParts[i].update(); waterParts[i].draw();
+    if (waterParts[i].life <= 0) waterParts.splice(i, 1);
+  }
+  for (let i = splashes.length-1; i >= 0; i--) {
+    splashes[i].update(); splashes[i].draw();
+    if (splashes[i].life <= 0) splashes.splice(i, 1);
+  }
+
+  /* ── Tip glow ── */
+  if (gesture > 0) drawTipGlow(activeTips, gesture);
+
+  /* ── Particle caps ── */
+  if (fireParts.length  > 900) fireParts.splice(0, fireParts.length - 900);
+  if (waterParts.length > 900) waterParts.splice(0, waterParts.length - 900);
+  if (bullets.length    > 100) bullets.splice(0, bullets.length - 100);
+  if (embers.length     > 200) embers.splice(0, embers.length - 200);
+}
+
+loop();
+</script>
+</body>
+</html>
